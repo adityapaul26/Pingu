@@ -1,5 +1,3 @@
-<div align="center">
-
 <img src="assets/logo.svg" alt="Pingu Logo" width="112" height="112" />
 
 # Pingu
@@ -80,8 +78,6 @@ Lightweight Android image viewer and quick-edit utility built with Kotlin, Jetpa
 
 **Min SDK:** 26 (Android 8.0) &nbsp;|&nbsp; **Compile / Target SDK:** 37 &nbsp;|&nbsp; **Stack:** Kotlin, Jetpack Compose, Material 3, AndroidX ExifInterface
 
-</div>
-
 ```bash
 # Run unit tests
 ./gradlew :app:testDebugUnitTest
@@ -93,11 +89,7 @@ Lightweight Android image viewer and quick-edit utility built with Kotlin, Jetpa
 ./gradlew :app:assembleRelease
 ```
 
-<div align="center">
-
 ## Project Structure
-
-</div>
 
 ```text
 app/src/main/java/com/pingu/image/
