@@ -19,6 +19,7 @@ import androidx.compose.material.icons.automirrored.filled.RotateLeft
 import androidx.compose.material.icons.automirrored.filled.RotateRight
 import androidx.compose.material.icons.automirrored.filled.Undo
 import androidx.compose.material.icons.filled.AutoFixHigh
+import androidx.compose.material.icons.filled.AutoFixOff
 import androidx.compose.material.icons.filled.Compare
 import androidx.compose.material.icons.filled.Compress
 import androidx.compose.material.icons.filled.Crop
@@ -57,6 +58,7 @@ fun ToolsMenuSheet(
     onShapeCropClick: () -> Unit,
     onLassoCropClick: () -> Unit,
     onMarkupClick: () -> Unit,
+    onEraserClick: () -> Unit,
     onAdjustClick: () -> Unit,
     onFiltersClick: () -> Unit,
     onWatermarkClick: () -> Unit,
@@ -70,6 +72,7 @@ fun ToolsMenuSheet(
 ) {
     val tools = listOf(
         ToolItem("markup", "Mark & Write", Icons.Default.Edit, true, onMarkupClick),
+        ToolItem("eraser", "Eraser", Icons.Default.AutoFixOff, true, onEraserClick),
         ToolItem("filters", "Filters", Icons.Default.AutoFixHigh, true, onFiltersClick),
         ToolItem("adjust", "Adjust", Icons.Default.Tune, true, onAdjustClick),
         ToolItem("watermark", "Watermark", Icons.AutoMirrored.Filled.BrandingWatermark, true, onWatermarkClick),

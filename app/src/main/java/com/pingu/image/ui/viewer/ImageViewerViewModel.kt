@@ -47,6 +47,7 @@ data class ImageViewerUiState(
     val isShapeCropActive: Boolean = false,
     val isLassoCropActive: Boolean = false,
     val isMarkupActive: Boolean = false,
+    val isEraserActive: Boolean = false,
     val isColorAdjustActive: Boolean = false,
     val isFilterActive: Boolean = false,
     val isWatermarkActive: Boolean = false,
@@ -88,6 +89,7 @@ data class ImageViewerUiState(
         get() = isShapeCropActive ||
             isLassoCropActive ||
             isMarkupActive ||
+            isEraserActive ||
             isColorAdjustActive ||
             isFilterActive ||
             isWatermarkActive
@@ -329,6 +331,10 @@ class ImageViewerViewModel(application: Application) : AndroidViewModel(applicat
         _uiState.update { it.copy(isMarkupActive = active) }
     }
 
+    fun setEraserActive(active: Boolean) {
+        _uiState.update { it.copy(isEraserActive = active) }
+    }
+
     fun setColorAdjustActive(active: Boolean) {
         _uiState.update { it.copy(isColorAdjustActive = active) }
     }
@@ -369,6 +375,7 @@ class ImageViewerViewModel(application: Application) : AndroidViewModel(applicat
                 isShapeCropActive = false,
                 isLassoCropActive = false,
                 isMarkupActive = false,
+                isEraserActive = false,
                 isColorAdjustActive = false,
                 isFilterActive = false,
                 isWatermarkActive = false,
@@ -439,6 +446,7 @@ class ImageViewerViewModel(application: Application) : AndroidViewModel(applicat
         isShapeCropActive = false,
         isLassoCropActive = false,
         isMarkupActive = false,
+        isEraserActive = false,
         isColorAdjustActive = false,
         isFilterActive = false,
         isWatermarkActive = false,

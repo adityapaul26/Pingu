@@ -56,6 +56,7 @@ import com.pingu.image.ui.viewer.components.GallerySortDialog
 import com.pingu.image.ui.viewer.components.ImageCompressDialog
 import com.pingu.image.ui.viewer.components.ImageDetailsSheet
 import com.pingu.image.ui.viewer.components.LassoCropOverlay
+import com.pingu.image.ui.viewer.components.ObjectEraserOverlay
 import com.pingu.image.ui.viewer.components.OverlayBannerPill
 import com.pingu.image.ui.viewer.components.PrivacyMarkupOverlay
 import com.pingu.image.ui.viewer.components.SaveOptionsSheet
@@ -318,6 +319,7 @@ fun ImageViewerScreen(
                     onShapeCropClick = { viewModel.setShapeCropActive(true) },
                     onLassoCropClick = { viewModel.setLassoCropActive(true) },
                     onMarkupClick = { viewModel.setMarkupActive(true) },
+                    onEraserClick = { viewModel.setEraserActive(true) },
                     onAdjustClick = { viewModel.setColorAdjustActive(true) },
                     onFiltersClick = { viewModel.setFilterActive(true) },
                     onWatermarkClick = { viewModel.setWatermarkActive(true) },
@@ -468,6 +470,14 @@ private fun ViewerCanvasContent(
                 repository = viewModel.processingRepository,
                 onMarkupApplied = { viewModel.applyNewBitmap(it, "Markup Applied") },
                 onCancel = { viewModel.setMarkupActive(false) }
+            )
+        }
+        uiState.isEraserActive && activeBitmap != null -> {
+            ObjectEraserOverlay(
+                bitmap = activeBitmap,
+                repository = viewModel.processingRepository,
+                onEraserApplied = { viewModel.applyNewBitmap(it, "Eraser Applied") },
+                onCancel = { viewModel.setEraserActive(false) }
             )
         }
         uiState.isColorAdjustActive && activeBitmap != null -> {

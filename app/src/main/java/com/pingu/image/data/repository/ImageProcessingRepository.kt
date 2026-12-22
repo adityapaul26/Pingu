@@ -84,6 +84,17 @@ data class WatermarkConfig(
     val rotationDegrees: Float = -30f
 )
 
+enum class EraserMode(val label: String) {
+    REMOVE("Remove"),
+    TRANSPARENT("Erase")
+}
+
+data class EraserStroke(
+    val mode: EraserMode,
+    val points: List<Offset>, // Normalized 0f..1f relative to bitmap dimensions
+    val strokeWidthRatio: Float // Relative to min(bitmap.width, bitmap.height)
+)
+
 sealed interface OverwriteImageResult {
     data object Success : OverwriteImageResult
     data class RequiresPermission(val intentSender: IntentSender) : OverwriteImageResult
@@ -577,6 +588,148 @@ class ImageProcessingRepository(private val context: Context) {
     }
 
     /**
+     * Applies a sequence of [strokes] to a fresh copy of [source].
+     * Consecutive [EraserMode.REMOVE] strokes are inpainted together via fast inward diffusion
+     * + harmonic relaxation; [EraserMode.TRANSPARENT] strokes clear alpha with PorterDuff CLEAR.
+     */
+    suspend fun applyEraser(
+        source: Bitmap,
+        strokes: List<EraserStroke>
+    ): Bitmap = withContext(Dispatchers.Default) {
+        if (strokes.isEmpty()) return@withContext source
+
+        val result = source.copy(Bitmap.Config.ARGB_8888, true)
+        val width = result.width
+        val height = result.height
+        val canvas = Canvas(result)
+
+        var idx = 0
+        while (idx < strokes.size) {
+            val mode = strokes[idx].mode
+            val endIdx = run {
+                var j = idx + 1
+                while (j < strokes.size && strokes[j].mode == mode) j++
+                j
+            }
+            val group = strokes.subList(idx, endIdx)
+            if (mode == EraserMode.TRANSPARENT) {
+                drawEraserStrokePaths(
+                    canvas = canvas,
+                    width = width.toFloat(),
+                    height = height.toFloat(),
+                    strokes = group,
+                    useClearMode = true
+                )
+            } else {
+                applyInpaintGroup(result, group)
+            }
+            idx = endIdx
+        }
+        result
+    }
+
+    private fun applyInpaintGroup(target: Bitmap, strokes: List<EraserStroke>) {
+        val width = target.width
+        val height = target.height
+        if (width <= 0 || height <= 0 || strokes.isEmpty()) return
+
+        val maskBitmap = Bitmap.createBitmap(width, height, Bitmap.Config.ALPHA_8)
+        try {
+            val maskCanvas = Canvas(maskBitmap)
+            drawEraserStrokePaths(
+                canvas = maskCanvas,
+                width = width.toFloat(),
+                height = height.toFloat(),
+                strokes = strokes,
+                useClearMode = false,
+                colorArgb = android.graphics.Color.WHITE
+            )
+
+            // Find tight bounding box of masked pixels
+            val minDim = minOf(width, height).toFloat()
+            var minXf = Float.MAX_VALUE
+            var minYf = Float.MAX_VALUE
+            var maxXf = 0f
+            var maxYf = 0f
+            for (stroke in strokes) {
+                val pad = (stroke.strokeWidthRatio * minDim).coerceAtLeast(4f) * 0.5f + 2f
+                for (pt in stroke.points) {
+                    val px = pt.x * width
+                    val py = pt.y * height
+                    if (px - pad < minXf) minXf = px - pad
+                    if (py - pad < minYf) minYf = py - pad
+                    if (px + pad > maxXf) maxXf = px + pad
+                    if (py + pad > maxYf) maxYf = py + pad
+                }
+            }
+            if (minXf > maxXf || minYf > maxYf) return
+
+            val margin = 16
+            val roiLeft = (minXf.toInt() - margin).coerceIn(0, width - 1)
+            val roiTop = (minYf.toInt() - margin).coerceIn(0, height - 1)
+            val roiRight = (maxXf.toInt() + margin + 1).coerceIn(roiLeft + 1, width)
+            val roiBottom = (maxYf.toInt() + margin + 1).coerceIn(roiTop + 1, height)
+            val roiW = roiRight - roiLeft
+            val roiH = roiBottom - roiTop
+
+            val fullMaskPixels = IntArray(roiW * roiH)
+            maskBitmap.getPixels(fullMaskPixels, 0, roiW, roiLeft, roiTop, roiW, roiH)
+            val fullMask = BooleanArray(roiW * roiH) { (fullMaskPixels[it] ushr 24) > 32 }
+            if (fullMask.none { it }) return
+
+            val maxRoiDim = maxOf(roiW, roiH)
+            if (maxRoiDim <= MAX_INPAINT_DIM) {
+                val roiPixels = IntArray(roiW * roiH)
+                target.getPixels(roiPixels, 0, roiW, roiLeft, roiTop, roiW, roiH)
+                val filled = inpaintPixels(roiPixels, roiW, roiH, fullMask)
+                target.setPixels(filled, 0, roiW, roiLeft, roiTop, roiW, roiH)
+            } else {
+                val scale = MAX_INPAINT_DIM.toFloat() / maxRoiDim.toFloat()
+                val workW = (roiW * scale).roundToInt().coerceAtLeast(16)
+                val workH = (roiH * scale).roundToInt().coerceAtLeast(16)
+
+                val roiCrop = Bitmap.createBitmap(target, roiLeft, roiTop, roiW, roiH)
+                val maskCrop = Bitmap.createBitmap(maskBitmap, roiLeft, roiTop, roiW, roiH)
+                val smallImg = Bitmap.createScaledBitmap(roiCrop, workW, workH, true)
+                val smallMaskBmp = Bitmap.createScaledBitmap(maskCrop, workW, workH, false)
+                try {
+                    val workPixels = IntArray(workW * workH)
+                    smallImg.getPixels(workPixels, 0, workW, 0, 0, workW, workH)
+                    val workMaskInt = IntArray(workW * workH)
+                    smallMaskBmp.getPixels(workMaskInt, 0, workW, 0, 0, workW, workH)
+                    val workMask = BooleanArray(workW * workH) { (workMaskInt[it] ushr 24) > 32 }
+
+                    val filledWork = inpaintPixels(workPixels, workW, workH, workMask)
+                    val filledSmallBmp = Bitmap.createBitmap(filledWork, workW, workH, Bitmap.Config.ARGB_8888)
+                    val upscaled = Bitmap.createScaledBitmap(filledSmallBmp, roiW, roiH, true)
+                    try {
+                        val roiPixels = IntArray(roiW * roiH)
+                        val upscaledPixels = IntArray(roiW * roiH)
+                        target.getPixels(roiPixels, 0, roiW, roiLeft, roiTop, roiW, roiH)
+                        upscaled.getPixels(upscaledPixels, 0, roiW, 0, 0, roiW, roiH)
+                        for (i in roiPixels.indices) {
+                            if (fullMask[i]) {
+                                roiPixels[i] = upscaledPixels[i]
+                            }
+                        }
+                        target.setPixels(roiPixels, 0, roiW, roiLeft, roiTop, roiW, roiH)
+                    } finally {
+                        if (upscaled != filledSmallBmp) upscaled.recycle()
+                        filledSmallBmp.recycle()
+                    }
+                } finally {
+                    if (smallImg != roiCrop) smallImg.recycle()
+                    if (smallMaskBmp != maskCrop) smallMaskBmp.recycle()
+                    roiCrop.recycle()
+                    maskCrop.recycle()
+                }
+            }
+        } finally {
+            maskBitmap.recycle()
+        }
+    }
+
+    /**
      * Bakes the configured [WatermarkConfig] onto a fresh copy of [source].
      */
     suspend fun applyWatermark(
@@ -945,26 +1098,284 @@ class ImageProcessingRepository(private val context: Context) {
                                 dotPaint
                             )
                         } else {
-                            path.reset()
-                            var prevX = pts[0].x * width
-                            var prevY = pts[0].y * height
-                            path.moveTo(prevX, prevY)
-
-                            for (i in 1 until pts.size) {
-                                val currX = pts[i].x * width
-                                val currY = pts[i].y * height
-                                val midX = (prevX + currX) / 2f
-                                val midY = (prevY + currY) / 2f
-                                path.quadTo(prevX, prevY, midX, midY)
-                                prevX = currX
-                                prevY = currY
-                            }
-                            path.lineTo(prevX, prevY)
+                            buildSmoothedPath(path, pts, width, height)
                             canvas.drawPath(path, strokePaint)
                         }
                     }
                 }
             }
+        }
+
+        private const val MAX_INPAINT_DIM = 360
+
+        private fun buildSmoothedPath(
+            path: Path,
+            points: List<Offset>,
+            width: Float,
+            height: Float
+        ) {
+            path.reset()
+            var prevX = points[0].x * width
+            var prevY = points[0].y * height
+            path.moveTo(prevX, prevY)
+
+            for (i in 1 until points.size) {
+                val currX = points[i].x * width
+                val currY = points[i].y * height
+                val midX = (prevX + currX) / 2f
+                val midY = (prevY + currY) / 2f
+                path.quadTo(prevX, prevY, midX, midY)
+                prevX = currX
+                prevY = currY
+            }
+            path.lineTo(prevX, prevY)
+        }
+
+        /**
+         * Renders eraser strokes onto [canvas].
+         * When [useClearMode] is true, punches alpha transparency via [PorterDuff.Mode.CLEAR].
+         * Otherwise draws solid/translucent strokes using [colorArgb] (for mask rasterizing or preview overlay).
+         */
+        fun drawEraserStrokePaths(
+            canvas: Canvas,
+            width: Float,
+            height: Float,
+            strokes: List<EraserStroke>,
+            useClearMode: Boolean,
+            colorArgb: Int = android.graphics.Color.WHITE
+        ) {
+            if (strokes.isEmpty() || width <= 0f || height <= 0f) return
+            val minDim = minOf(width, height)
+            val strokePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                style = Paint.Style.STROKE
+                strokeCap = Paint.Cap.ROUND
+                strokeJoin = Paint.Join.ROUND
+                if (useClearMode) {
+                    xfermode = PorterDuffXfermode(PorterDuff.Mode.CLEAR)
+                } else {
+                    color = colorArgb
+                }
+            }
+            val dotPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                style = Paint.Style.FILL
+                if (useClearMode) {
+                    xfermode = PorterDuffXfermode(PorterDuff.Mode.CLEAR)
+                } else {
+                    color = colorArgb
+                }
+            }
+            val path = Path()
+
+            for (stroke in strokes) {
+                val pts = stroke.points
+                if (pts.isEmpty()) continue
+                val strokePx = (stroke.strokeWidthRatio * minDim).coerceAtLeast(4f)
+                strokePaint.strokeWidth = strokePx
+                if (pts.size == 1) {
+                    canvas.drawCircle(
+                        pts[0].x * width,
+                        pts[0].y * height,
+                        strokePx / 2f,
+                        dotPaint
+                    )
+                } else {
+                    buildSmoothedPath(path, pts, width, height)
+                    canvas.drawPath(path, strokePaint)
+                }
+            }
+        }
+
+        /**
+         * Fast offline inpainting using inward onion-peel initialization followed by
+         * Gauss-Seidel harmonic relaxation strictly inside [mask].
+         * Pure array math so it is lightweight and unit-testable on the JVM.
+         */
+        internal fun inpaintPixels(
+            pixels: IntArray,
+            width: Int,
+            height: Int,
+            mask: BooleanArray,
+            relaxationPasses: Int = 28
+        ): IntArray {
+            val total = width * height
+            require(pixels.size == total && mask.size == total) {
+                "pixels and mask must match width * height"
+            }
+
+            val out = pixels.copyOf()
+            val state = ByteArray(total) // 0 = KNOWN, 1 = MASKED, 2 = FRONTIER
+            var maskedCount = 0
+            for (i in 0 until total) {
+                if (mask[i]) {
+                    state[i] = 1
+                    maskedCount++
+                }
+            }
+            if (maskedCount == 0 || maskedCount == total) return out
+
+            val rBuf = FloatArray(total)
+            val gBuf = FloatArray(total)
+            val bBuf = FloatArray(total)
+            val aBuf = FloatArray(total)
+            for (i in 0 until total) {
+                val c = pixels[i]
+                aBuf[i] = ((c ushr 24) and 0xFF).toFloat()
+                rBuf[i] = ((c ushr 16) and 0xFF).toFloat()
+                gBuf[i] = ((c ushr 8) and 0xFF).toFloat()
+                bBuf[i] = (c and 0xFF).toFloat()
+            }
+
+            val maskedIndices = IntArray(maskedCount)
+            var maskedWrite = 0
+
+            val dx = intArrayOf(-1, 1, 0, 0, -1, 1, -1, 1)
+            val dy = intArrayOf(0, 0, -1, 1, -1, -1, 1, 1)
+            val wt = floatArrayOf(1f, 1f, 1f, 1f, 0.707f, 0.707f, 0.707f, 0.707f)
+
+            var frontier = IntArray(maskedCount)
+            var frontierSize = 0
+            for (y in 0 until height) {
+                val row = y * width
+                for (x in 0 until width) {
+                    val idx = row + x
+                    if (state[idx] != 1.toByte()) continue
+                    for (k in 0 until 4) {
+                        val nx = x + dx[k]
+                        val ny = y + dy[k]
+                        if (nx in 0 until width && ny in 0 until height && state[ny * width + nx] == 0.toByte()) {
+                            state[idx] = 2
+                            frontier[frontierSize++] = idx
+                            break
+                        }
+                    }
+                }
+            }
+
+            var nextFrontier = IntArray(maskedCount)
+            while (frontierSize > 0) {
+                for (fi in 0 until frontierSize) {
+                    val idx = frontier[fi]
+                    val x = idx % width
+                    val y = idx / width
+
+                    var wSum = 0f
+                    var alphaWSum = 0f
+                    var sumA = 0f
+                    var sumR = 0f
+                    var sumG = 0f
+                    var sumB = 0f
+
+                    for (k in 0 until 8) {
+                        val nx = x + dx[k]
+                        val ny = y + dy[k]
+                        if (nx in 0 until width && ny in 0 until height) {
+                            val nIdx = ny * width + nx
+                            if (state[nIdx] == 0.toByte()) {
+                                val w = wt[k]
+                                val na = aBuf[nIdx]
+                                sumA += na * w
+                                wSum += w
+                                if (na > 0f) {
+                                    val cw = w * (na / 255f)
+                                    sumR += rBuf[nIdx] * cw
+                                    sumG += gBuf[nIdx] * cw
+                                    sumB += bBuf[nIdx] * cw
+                                    alphaWSum += cw
+                                }
+                            }
+                        }
+                    }
+
+                    if (wSum > 0f) {
+                        aBuf[idx] = sumA / wSum
+                        if (alphaWSum > 0f) {
+                            rBuf[idx] = sumR / alphaWSum
+                            gBuf[idx] = sumG / alphaWSum
+                            bBuf[idx] = sumB / alphaWSum
+                        }
+                    }
+                }
+
+                var nextSize = 0
+                for (fi in 0 until frontierSize) {
+                    val idx = frontier[fi]
+                    state[idx] = 0
+                    maskedIndices[maskedWrite++] = idx
+                    val x = idx % width
+                    val y = idx / width
+                    for (k in 0 until 4) {
+                        val nx = x + dx[k]
+                        val ny = y + dy[k]
+                        if (nx in 0 until width && ny in 0 until height) {
+                            val nIdx = ny * width + nx
+                            if (state[nIdx] == 1.toByte()) {
+                                state[nIdx] = 2
+                                nextFrontier[nextSize++] = nIdx
+                            }
+                        }
+                    }
+                }
+
+                val tmp = frontier
+                frontier = nextFrontier
+                nextFrontier = tmp
+                frontierSize = nextSize
+            }
+
+            // Gauss-Seidel harmonic relaxation for seamless gradients
+            repeat(relaxationPasses) {
+                for (mi in 0 until maskedWrite) {
+                    val idx = maskedIndices[mi]
+                    val x = idx % width
+                    val y = idx / width
+
+                    var wSum = 0f
+                    var alphaWSum = 0f
+                    var sumA = 0f
+                    var sumR = 0f
+                    var sumG = 0f
+                    var sumB = 0f
+
+                    for (k in 0 until 8) {
+                        val nx = x + dx[k]
+                        val ny = y + dy[k]
+                        if (nx in 0 until width && ny in 0 until height) {
+                            val nIdx = ny * width + nx
+                            val w = wt[k]
+                            val na = aBuf[nIdx]
+                            sumA += na * w
+                            wSum += w
+                            if (na > 0f) {
+                                val cw = w * (na / 255f)
+                                sumR += rBuf[nIdx] * cw
+                                sumG += gBuf[nIdx] * cw
+                                sumB += bBuf[nIdx] * cw
+                                alphaWSum += cw
+                            }
+                        }
+                    }
+
+                    if (wSum > 0f) {
+                        aBuf[idx] = sumA / wSum
+                        if (alphaWSum > 0f) {
+                            rBuf[idx] = sumR / alphaWSum
+                            gBuf[idx] = sumG / alphaWSum
+                            bBuf[idx] = sumB / alphaWSum
+                        }
+                    }
+                }
+            }
+
+            for (mi in 0 until maskedWrite) {
+                val idx = maskedIndices[mi]
+                val a = aBuf[idx].roundToInt().coerceIn(0, 255)
+                val r = rBuf[idx].roundToInt().coerceIn(0, 255)
+                val g = gBuf[idx].roundToInt().coerceIn(0, 255)
+                val b = bBuf[idx].roundToInt().coerceIn(0, 255)
+                out[idx] = (a shl 24) or (r shl 16) or (g shl 8) or b
+            }
+
+            return out
         }
     }
 }
