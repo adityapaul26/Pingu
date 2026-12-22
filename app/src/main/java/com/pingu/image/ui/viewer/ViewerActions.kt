@@ -24,7 +24,7 @@ import kotlinx.coroutines.launch
 @Composable
 internal fun rememberImageDeleteRequester(
     context: Context,
-    onDeleted: (Uri) -> Unit
+    onDeleted: (Uri, String) -> Unit
 ): (Uri) -> Unit {
     var pendingDeleteUri by remember { mutableStateOf<Uri?>(null) }
 
@@ -37,7 +37,7 @@ internal fun rememberImageDeleteRequester(
             if (Build.VERSION.SDK_INT == Build.VERSION_CODES.Q) {
                 try {
                     if (context.contentResolver.delete(uriToDelete, null, null) > 0) {
-                        onDeleted(uriToDelete)
+                        onDeleted(uriToDelete, "Image deleted")
                     } else {
                         Toast.makeText(context, "Could not delete image", Toast.LENGTH_SHORT).show()
                     }
@@ -45,7 +45,7 @@ internal fun rememberImageDeleteRequester(
                     Toast.makeText(context, "Could not delete image", Toast.LENGTH_SHORT).show()
                 }
             } else {
-                onDeleted(uriToDelete)
+                onDeleted(uriToDelete, "Moved to Recycle Bin")
             }
         }
     }
@@ -54,21 +54,22 @@ internal fun rememberImageDeleteRequester(
         { uri ->
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
                 try {
-                    val pendingIntent = MediaStore.createDeleteRequest(
+                    val pendingIntent = MediaStore.createTrashRequest(
                         context.contentResolver,
-                        listOf(uri)
+                        listOf(uri),
+                        true
                     )
                     pendingDeleteUri = uri
                     deleteLauncher.launch(
                         IntentSenderRequest.Builder(pendingIntent.intentSender).build()
                     )
                 } catch (_: Throwable) {
-                    Toast.makeText(context, "Cannot delete this image", Toast.LENGTH_SHORT).show()
+                    Toast.makeText(context, "Cannot move this image to Recycle Bin", Toast.LENGTH_SHORT).show()
                 }
             } else {
                 try {
                     if (context.contentResolver.delete(uri, null, null) > 0) {
-                        onDeleted(uri)
+                        onDeleted(uri, "Image deleted")
                     } else {
                         Toast.makeText(context, "Could not delete image", Toast.LENGTH_SHORT).show()
                     }

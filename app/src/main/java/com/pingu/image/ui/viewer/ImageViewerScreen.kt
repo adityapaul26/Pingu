@@ -49,6 +49,7 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 import com.pingu.image.ui.viewer.components.AlbumsSheet
 import com.pingu.image.ui.viewer.components.ColorAdjustOverlay
 import com.pingu.image.ui.viewer.components.CompareControlBar
+import com.pingu.image.ui.viewer.components.ConfirmActionDialog
 import com.pingu.image.ui.viewer.components.FilterOverlay
 import com.pingu.image.ui.viewer.components.FloatingActionPillButton
 import com.pingu.image.ui.viewer.components.GallerySortDialog
@@ -82,6 +83,7 @@ fun ImageViewerScreen(
     var isLongPressComparing by remember { mutableStateOf(false) }
     var isHoldCompareButtonPressed by remember { mutableStateOf(false) }
     var isPreparingImageAction by remember { mutableStateOf(false) }
+    var pendingDeleteConfirmUri by remember { mutableStateOf<Uri?>(null) }
     val imageActionScope = rememberCoroutineScope()
 
     LaunchedEffect(uiState.toastMessage) {
@@ -303,7 +305,7 @@ fun ImageViewerScreen(
                         launchEditedImageAction(Intent.ACTION_SEND, "Share Image via", "Could not share image")
                     },
                     onFavoriteToggle = { viewModel.toggleFavorite() },
-                    onDeleteClick = { uiState.selectedUri?.let(requestDeleteImage) }
+                    onDeleteClick = { pendingDeleteConfirmUri = uiState.selectedUri }
                 )
             }
 
@@ -406,6 +408,24 @@ fun ImageViewerScreen(
                     currentSortOrder = uiState.sortOrder,
                     onSortOrderSelected = { viewModel.setSortOrder(it) },
                     onDismissRequest = { viewModel.setSortDialogVisible(false) }
+                )
+            }
+
+            pendingDeleteConfirmUri?.let { uriToRemove ->
+                val supportsRecycleBin = Build.VERSION.SDK_INT >= Build.VERSION_CODES.R
+                ConfirmActionDialog(
+                    title = if (supportsRecycleBin) "Move to Recycle Bin?" else "Delete Image?",
+                    message = if (supportsRecycleBin) {
+                        "This image will be moved to your device's Recycle Bin."
+                    } else {
+                        "Recycle Bin is not supported on this Android version. This image will be permanently deleted."
+                    },
+                    confirmLabel = if (supportsRecycleBin) "Move to Recycle Bin" else "Delete",
+                    onConfirm = {
+                        pendingDeleteConfirmUri = null
+                        requestDeleteImage(uriToRemove)
+                    },
+                    onDismissRequest = { pendingDeleteConfirmUri = null }
                 )
             }
 

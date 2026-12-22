@@ -176,7 +176,7 @@ class ImageViewerViewModel(application: Application) : AndroidViewModel(applicat
     suspend fun loadThumbnail(uri: Uri): Bitmap? =
         repository.loadThumbnail(uri, targetSize = 160)
 
-    fun onImageDeleted(deletedUri: Uri) {
+    fun onImageDeleted(deletedUri: Uri, message: String = "Image deleted") {
         repository.evictThumbnail(deletedUri)
         val deletedKey = deletedUri.toString()
         val updatedFavorites = _uiState.value.favoriteUris - deletedKey
@@ -211,7 +211,7 @@ class ImageViewerViewModel(application: Application) : AndroidViewModel(applicat
                     showFavoritesOnly = activeShowFavoritesOnly,
                     recentImages = updatedList,
                     hasMoreImages = if (activeShowFavoritesOnly) false else galleryHasMoreImages,
-                    toastMessage = "Image deleted"
+                    toastMessage = message
                 )
             }
             return
@@ -239,7 +239,7 @@ class ImageViewerViewModel(application: Application) : AndroidViewModel(applicat
                     showFavoritesOnly = activeShowFavoritesOnly,
                     recentImages = updatedList,
                     hasMoreImages = if (activeShowFavoritesOnly) false else galleryHasMoreImages,
-                    toastMessage = "Image deleted"
+                    toastMessage = message
                 )
             }
             selectImage(nextImage.uri)
@@ -250,7 +250,7 @@ class ImageViewerViewModel(application: Application) : AndroidViewModel(applicat
                     showFavoritesOnly = false,
                     recentImages = updatedList,
                     hasMoreImages = galleryHasMoreImages,
-                    toastMessage = "Image deleted"
+                    toastMessage = message
                 )
             }
         }
